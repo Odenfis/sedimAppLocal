@@ -85,17 +85,24 @@ const posConnectivity = (() => {
         }
         if (pendingRefresh) { refreshAgain = true; return pendingRefresh; }
         pendingRefresh = offlineOrders.list().then(drafts => {
-            const unsynced = drafts.filter(offlineOrders.unsynced);
+            // Fase 83: los borradores de días anteriores no cuentan como pendientes ni activan la alarma.
+            const all = drafts.filter(offlineOrders.unsynced);
+            const unsynced = all.filter(d => !offlineOrders.expired(d));
+            const expired = all.length - unsynced.length;
             const pending = new Set(unsynced.map(d => `${d.empresa}:${d.mesa}`));
             const label = `Mesas pendientes: ${pending.size}`;
             const oldest = Math.min(...unsynced.map(d => d.since || d.at || Date.now()));
             const minutes = pending.size ? Math.floor((Date.now() - oldest) / 60000) : 0;
             const stale = minutes >= STALE_PENDING_MINUTES;
+            const expiredText = expired === 1 ? '1 borrador de un día anterior por revisar' : `${expired} borradores de días anteriores por revisar`;
             document.querySelectorAll('.pos-connectivity-pending').forEach(node => { node.textContent = label; });
             document.querySelectorAll('[data-connectivity-indicator]').forEach(node => {
-                node.dataset.pending = pending.size ? (stale ? 'stale' : 'yes') : 'no';
+                node.dataset.pending = pending.size ? (stale ? 'stale' : 'yes') : expired ? 'expired' : 'no';
                 const age = node.querySelector('.pos-connectivity-age');
-                if (age) age.textContent = stale ? `La más antigua lleva ${minutes} min sin registrarse` : '';
+                if (age) {
+                    age.textContent = stale ? `La más antigua lleva ${minutes} min sin registrarse` : expired ? expiredText : '';
+                    age.dataset.kind = stale ? 'stale' : expired ? 'expired' : '';
+                }
             });
             if (typeof updateScreenWakeLock === 'function') updateScreenWakeLock(pending.size > 0);
         }).catch(() => {

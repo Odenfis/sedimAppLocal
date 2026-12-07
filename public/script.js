@@ -883,6 +883,7 @@ function onEmpresaOrTurnoChange() {
         }
     }
     closePOSTableGroups();
+    if (typeof tableWatchUI !== 'undefined') tableWatchUI.companyChanged();
     loadPOSTables();
 }
 
@@ -1219,6 +1220,8 @@ function renderPOSTables(tables) {
             if (card) card.textContent = 'Pendiente de sincronizar';
         }
     }).catch(() => {});
+    // Fase 86: tiempo y avisos de comanda; independiente de esta carga y sin efecto si no hay vigilancia.
+    if (typeof tableWatchUI !== 'undefined') tableWatchUI.decorate();
 }
 
 // Opt-in, session-local performance diagnostics. Never retain payloads or URLs.
@@ -1379,7 +1382,16 @@ async function openPOSOrder(tableNum, tableEmpresa = null, { preserveUI = false 
         setLoadNotice('tables', tableGrid, 'La mesa no corresponde a la empresa seleccionada. Actualice el mapa antes de continuar.', () => loadPOSTables());
         return;
     }
-    const localDraft = await offlineOrders.get(selectedCompany, tableNum).catch(() => null);
+    let localDraft = await offlineOrders.get(selectedCompany, tableNum).catch(() => null);
+    // Fase 83: un borrador de un día anterior no puede registrarse; se ofrece descartarlo y abrir la mesa con su pedido real.
+    if (offlineOrders.expired(localDraft)) {
+        const lines = (localDraft.snapshot?.cart || []).filter(orderLinePending)
+            .map(line => `• ${orderBackupQuantity(line.cantidad)} x ${line.nombre}`).join('\n');
+        if (!confirm(`La mesa ${tableNum} tiene un borrador del ${orderDraftDayLabel(localDraft)} que no llegó al servidor y ya no puede registrarse.\n\n` +
+            `${lines || 'Sin productos sin registrar.'}\n\n¿Descartarlo y abrir la mesa con su pedido actual?`)) return;
+        await offlineOrders.remove(selectedCompany, tableNum);
+        localDraft = null;
+    }
     if (localDraft?.status === 'shift' && !await confirmShiftDraft(localDraft, tableNum)) return;
     if (localDraft?.dirty || localDraft?.pending || localDraft?.send) {
         const prepared = await offlineOrders.prepared(selectedCompany).catch(() => null);
@@ -1416,6 +1428,7 @@ async function openPOSOrder(tableNum, tableEmpresa = null, { preserveUI = false 
     posCurrentTableEmpresa = selectedCompany;
     document.getElementById('pos-current-table').innerText = tableNum;
     showView('pos-order');
+    if (typeof tableWatchUI !== 'undefined') tableWatchUI.decorate();
     if (!preserveUI) {
         closeCartSheet();
         posCart = [];
@@ -2833,6 +2846,7 @@ setInterval(() => {
 
 function handleSSEEvent(data) {
     if (data.type === 'precios_feriado_updated') { syncHolidayPrices(data.empresa); return; }
+    if (typeof tableWatchUI !== 'undefined') tableWatchUI.handleEvent(data);
     console.log('SSE: Evento recibido:', data);
 
     if (data.type === 'mesa_updated' && data.destino && !ownOrderOperations.has(data.operacionId)

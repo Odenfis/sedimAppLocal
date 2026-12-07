@@ -1234,6 +1234,7 @@ button.pos-connectivity-pending:focus-visible { outline: 3px solid var(--focus-r
 .pos-connectivity[data-pending="stale"] button.pos-connectivity-pending { border-color: #b43b32; background: #b43b3214; }
 .pos-connectivity-age:empty { display: none; }
 .pos-connectivity-age { flex-basis: 100%; font-weight: 700; color: #b43b32; }
+.pos-connectivity .pos-connectivity-age[data-kind="expired"] { font-weight: 600; color: inherit; opacity: .8; }
 @media (max-width: 480px) {
     .pos-connectivity { margin: 5px 0 9px; padding: 7px 9px; font-size: .8rem; }
     .pos-connectivity-pending { margin-left: 0; }
@@ -1244,6 +1245,7 @@ button.pos-connectivity-pending:focus-visible { outline: 3px solid var(--focus-r
     padding: 12px; border: 1px solid var(--border-color); border-left: 4px solid #a66b00; border-radius: 10px;
 }
 .pending-tray-item[data-status="blocked"], .pending-tray-item[data-status="shift"] { border-left-color: #b43b32; }
+.pending-tray-item[data-status="expired"] { border-left-color: #7a7f87; border-style: dashed; border-left-style: solid; }
 .pending-tray-info { display: grid; gap: 3px; min-width: 0; flex: 1 1 220px; }
 .pending-tray-info small { opacity: .8; }
 .pending-tray-actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -3235,3 +3237,70 @@ form label {
 [data-brand="02"][data-theme="dark"] #cocina-history-filters button { background: var(--accent); border-color: var(--accent); }
 [data-brand="02"][data-theme="dark"] #cocina-history-filters button:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 [data-brand="02"] .offline-prepare-button:focus-visible { outline-color: var(--focus-ring); }
+
+/* Fase 86: vigilancia de comandas. El color de estado de la mesa no cambia; el aviso es un chip
+   con icono y texto (no depende solo del color) y un borde. Rojo = actuar ya; ámbar = revisar. */
+.pos-table-watch { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
+.pos-table-elapsed { font-size: .8rem; font-weight: 600; opacity: .85; white-space: nowrap; }
+.pos-table-alert {
+    display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 3px 8px; border-radius: 999px;
+    font-size: .74rem; font-weight: 700; line-height: 1.25; text-align: left; color: #fff;
+}
+.pos-table-alert-text { display: flex; flex-direction: column; align-items: flex-start; }
+.pos-table-alert[data-level="rojo"] { background: #b43b32; }
+.pos-table-alert[data-level="ambar"] { background: #8a5a00; }
+.pos-table-card.has-watch-alert[data-watch-level="rojo"] { border: 2px solid #b43b32; animation: watch-pulse 2s ease-in-out infinite; }
+.pos-table-card.has-watch-alert[data-watch-level="ambar"] { border: 2px dashed #a66b00; }
+@keyframes watch-pulse { 0%, 100% { box-shadow: 0 0 0 0 #b43b3200; } 50% { box-shadow: 0 0 0 5px #b43b3240; } }
+@media (prefers-reduced-motion: reduce) { .pos-table-card.has-watch-alert[data-watch-level="rojo"] { animation: none; box-shadow: 0 0 0 3px #b43b3240; } }
+
+button.pos-watch-pill {
+    min-height: 32px; padding: 4px 12px; border-radius: 999px; border: 1px solid #a66b00; background: #a66b0014;
+    color: inherit; font: inherit; font-weight: 700; cursor: pointer;
+}
+button.pos-watch-pill[data-level="rojo"] { border-color: #b43b32; background: #b43b32; color: #fff; }
+button.pos-watch-pill[hidden] { display: none; }
+button.pos-watch-pill:focus-visible { outline: 3px solid var(--focus-ring, #445ac4); outline-offset: 2px; }
+
+.pos-printer-banner {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 4px 0 10px; padding: 10px 12px;
+    border-radius: 10px; border-left: 5px solid #a66b00; background: #a66b0014; font-weight: 600;
+}
+.pos-printer-banner[data-level="rojo"] { border-left-color: #b43b32; background: #b43b3214; }
+.pos-printer-banner[hidden] { display: none; }
+.pos-printer-banner .pos-printer-banner-text { flex: 1 1 240px; }
+.pos-printer-banner button {
+    padding: 6px 12px; border-radius: 10px; border: 1px solid var(--border-color); background: var(--card-bg);
+    color: inherit; font: inherit; cursor: pointer;
+}
+
+.order-watch-alert {
+    display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 10px; border: 0;
+    background: #b43b32; color: #fff; font: inherit; font-weight: 700; cursor: pointer; text-align: left;
+}
+.order-watch-alert[hidden] { display: none; }
+
+.watch-alerts-list { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 10px; }
+.watch-alert-item {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    padding: 12px; border: 1px solid var(--border-color); border-left: 4px solid #a66b00; border-radius: 10px;
+}
+.watch-alert-item[data-level="rojo"] { border-left-color: #b43b32; }
+.watch-alert-info { display: grid; gap: 3px; min-width: 0; flex: 1 1 220px; }
+.watch-alert-info small { opacity: .8; }
+.watch-alert-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.watch-alert-actions button {
+    min-height: 40px; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--border-color);
+    background: var(--card-bg); color: inherit; font: inherit; cursor: pointer;
+}
+.watch-alert-actions button.watch-alert-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+.watch-alert-actions button:disabled { opacity: .55; cursor: not-allowed; }
+
+.pos-sync-toast[data-tone="alert"] { background: #b43b32; }
+.pos-sync-toast.is-actionable { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+
+[data-theme="dark"] .pos-table-card.has-watch-alert[data-watch-level="rojo"] { border-color: #ff9a8f; }
+[data-theme="dark"] .pos-table-card.has-watch-alert[data-watch-level="ambar"] { border-color: #f0b44c; }
+[data-theme="dark"] .pos-printer-banner[data-level="rojo"] { border-left-color: #ff9a8f; background: #ff9a8f1f; }
+[data-theme="dark"] .pos-printer-banner { border-left-color: #f0b44c; background: #f0b44c1a; }
+[data-theme="dark"] .watch-alert-item[data-level="rojo"] { border-left-color: #ff9a8f; }

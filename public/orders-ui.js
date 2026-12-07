@@ -73,7 +73,7 @@ function orderLocalSnapshot() {
     return { cart: JSON.parse(JSON.stringify(posCart)), nroTicket: posCurrentNroTicket, version: orderVersion,
         mozo: document.getElementById('pos-mojo-select')?.value || null, code: orderCode,
         turno: getTurnoValue(posCurrentTableEmpresa, posCurrentTurnoLabel),
-        fechaNegocio: new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Lima', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()) };
+        fechaNegocio: offlineOrders.limaDate() };
 }
 function orderPersistSnapshot(send = false) {
     const empresa = Number(posCurrentTableEmpresa), mesa = Number(posCurrentTable);
@@ -137,7 +137,8 @@ async function openOfflinePOSOrder(mesa, empresa) {
     posIsReadOnly = saved?.pedido?.Estado === 2;
     orderDirty = Boolean(draft?.dirty); orderOfflinePending = Boolean(draft?.dirty || draft?.send || draft?.pending);
     orderOfflineDurable = Boolean(draft?.snapshot);
-    if (draft?.status === 'blocked') { orderConflict = true; orderSaveError = `${draft.error || 'Conflicto de sincronización'}. El borrador local se conserva para revisión.`; }
+    if (offlineOrders.expired(draft)) { orderConflict = true; orderSaveError = orderExpiredMessage(draft); }
+    else if (draft?.status === 'blocked') { orderConflict = true; orderSaveError = `${draft.error || 'Conflicto de sincronización'}. El borrador local se conserva para revisión.`; }
     else if (draft?.status === 'shift') orderSaveError = `${draft.error || 'El turno activo cambió'}. El borrador local se conserva.`;
     else if (draft?.status === 'uncertain') orderSaveError = 'Resultado incierto; verificando con el servidor. No se ha confirmado su recepción en Cocina.';
     renderPOSCategories(prepared.categories); searchPOSProducts(); updateCartUI(); updatePOSViewMode(); renderOrderStatus();
@@ -147,7 +148,8 @@ async function orderSyncQueued() {
     if (!navigator.onLine || !offlineOrders.userName()) return;
     if (offlineOrders.syncing()) return offlineOrders.syncing();
     const run = (async () => {
-        const drafts = (await offlineOrders.list()).filter(d => (d.dirty || d.send || d.pending) && d.snapshot?.mozo);
+        // Fase 83: un borrador de un día anterior no se reenvía; el servidor siempre lo rechazaría.
+        const drafts = (await offlineOrders.list()).filter(d => (d.dirty || d.send || d.pending) && d.snapshot?.mozo && !offlineOrders.expired(d));
         if (!drafts.length) return;
         const session = await posConnectivity.check();
         if (!session) { orderSyncBackoff(true); return; }
@@ -175,6 +177,15 @@ async function orderSyncQueued() {
                         orderOfflinePending = true; orderSaveError = `${error.message} El borrador local se conserva.`;
                     }
                     if (typeof handlePOSShiftRejected === 'function') await handlePOSShiftRejected(error, draft.empresa);
+                    continue;
+                }
+                if (error.errorCode === 'ORDER_BUSINESS_DATE_CHANGED') {
+                    // Fase 83: vencido, no es un conflicto que se pueda resolver. Se conserva para descartarlo desde la bandeja.
+                    currentDraft.pending = null; currentDraft.status = 'expired'; currentDraft.error = error.message;
+                    await offlineOrders.put(currentDraft);
+                    if (Number(posCurrentTable) === draft.mesa && Number(posCurrentTableEmpresa) === draft.empresa) {
+                        orderOfflinePending = true; orderConflict = true; orderSaveError = orderExpiredMessage(currentDraft);
+                    }
                     continue;
                 }
                 if (!error.status || error.status >= 500) failed = true;
@@ -213,23 +224,34 @@ function orderSyncWaiting() { return Date.now() < orderSyncBackoffUntil; }
 if (typeof window !== 'undefined') window.addEventListener('online', () => orderSyncBackoff(false));
 
 // Fase 80: aviso físico cuando la cola registra mesas que estaban pendientes.
-let pendingToastTimer = null;
 function notifyPendingRegistered(count) {
+    notifyWaiter(count === 1 ? '1 mesa pendiente quedó registrada en el servidor' : `${count} mesas pendientes quedaron registradas en el servidor`);
+}
+// Fase 86: mismo aviso (toast + vibración + tono) reutilizado por la vigilancia de comandas.
+// tone 'alert' usa un patrón distinto al de confirmación para que el mozo distinga un problema de un éxito.
+let pendingToastTimer = null;
+function notifyWaiter(message, { tone = 'ok', durationMs = 6000, onClick = null } = {}) {
     const toast = document.getElementById('pos-sync-toast');
     if (toast) {
-        toast.textContent = count === 1 ? '1 mesa pendiente quedó registrada en el servidor' : `${count} mesas pendientes quedaron registradas en el servidor`;
+        toast.textContent = message;
+        toast.dataset.tone = tone;
+        toast.onclick = onClick ? () => { toast.hidden = true; onClick(); } : null;
+        toast.classList.toggle('is-actionable', Boolean(onClick));
         toast.hidden = false; clearTimeout(pendingToastTimer);
-        pendingToastTimer = setTimeout(() => { toast.hidden = true; }, 6000);
+        pendingToastTimer = setTimeout(() => { toast.hidden = true; }, durationMs);
     }
-    try { navigator.vibrate?.([80, 60, 80]); } catch { /* sin vibración */ }
+    try { navigator.vibrate?.(tone === 'alert' ? [200, 100, 200, 100, 200] : [80, 60, 80]); } catch { /* sin vibración */ }
     try {
         const Context = window.AudioContext || window.webkitAudioContext;
         if (!Context) return;
-        const audio = new Context(), tone = audio.createOscillator(), gain = audio.createGain();
-        tone.frequency.value = 880; gain.gain.setValueAtTime(0.12, audio.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.25);
-        tone.connect(gain).connect(audio.destination); tone.start(); tone.stop(audio.currentTime + 0.25);
-        tone.onended = () => audio.close().catch(() => {});
+        const audio = new Context(), notes = tone === 'alert' ? [660, 520] : [880];
+        notes.forEach((frequency, index) => {
+            const oscillator = audio.createOscillator(), gain = audio.createGain(), start = audio.currentTime + index * 0.3;
+            oscillator.frequency.value = frequency; gain.gain.setValueAtTime(0.12, start);
+            gain.gain.exponentialRampToValueAtTime(0.001, start + 0.25);
+            oscillator.connect(gain).connect(audio.destination); oscillator.start(start); oscillator.stop(start + 0.25);
+            if (index === notes.length - 1) oscillator.onended = () => audio.close().catch(() => {});
+        });
     } catch { /* sin audio */ }
 }
 
@@ -251,7 +273,33 @@ function pendingCompanyName(empresa) {
     const option = [...(document.getElementById('pos-empresa-select')?.options || [])].find(o => Number(o.value) === Number(empresa));
     return option?.textContent?.trim() || `Empresa ${empresa}`;
 }
+// Fase 83: borradores de un día anterior.
+function orderDraftDayLabel(draft) {
+    const date = offlineOrders.businessDate(draft) || (draft?.at ? offlineOrders.limaDate(draft.at) : '');
+    const [, month, day] = /^\d{4}-(\d{2})-(\d{2})$/.exec(date) || [];
+    return day ? `${day}/${month}` : 'un día anterior';
+}
+function orderExpiredMessage(draft) {
+    return `Este borrador es del ${orderDraftDayLabel(draft)} y ya no puede registrarse. Revise la versión actual y descártelo.`;
+}
+async function discardExpiredDraft(empresa, mesa) {
+    const draft = await offlineOrders.get(empresa, mesa).catch(() => null);
+    if (!draft) { await renderPendingTray(); return; }
+    const lines = (draft.snapshot?.cart || []).filter(orderLinePending)
+        .map(line => `• ${orderBackupQuantity(line.cantidad)} x ${line.nombre}`).join('\n');
+    if (!confirm(`¿Descartar el borrador de la mesa ${mesa} (${pendingCompanyName(empresa)}) del ${orderDraftDayLabel(draft)}?\n\n` +
+        `${lines || 'Sin productos sin registrar.'}\n\nNo llegó al servidor y ya no puede registrarse. Si necesita constancia, use antes «Comanda de respaldo».`)) return;
+    await offlineOrders.remove(empresa, mesa);
+    if (Number(posCurrentTable) === Number(mesa) && Number(posCurrentTableEmpresa) === Number(empresa) && isViewVisible('view-pos-order')) {
+        document.getElementById('pending-tray-dialog')?.close();
+        orderDirty = false; orderConflict = false; orderSaveError = ''; orderOfflinePending = false;
+        await openPOSOrder(mesa, empresa);
+        return;
+    }
+    await renderPendingTray();
+}
 function pendingStatusLabel(draft) {
+    if (offlineOrders.expired(draft)) return `Del ${orderDraftDayLabel(draft)} · ya no puede registrarse`;
     if (draft.status === 'blocked') return 'Conflicto: abra la mesa para revisarlo';
     if (draft.status === 'shift') return 'El turno cambió: confirme al abrir la mesa';
     if (!draft.snapshot?.mozo) return 'Falta elegir el mozo: abra la mesa';
@@ -260,12 +308,14 @@ function pendingStatusLabel(draft) {
     return 'Cambios por guardar en el servidor';
 }
 function pendingAge(draft) {
+    if (offlineOrders.expired(draft)) return `sin registrar desde el ${orderDraftDayLabel(draft)}`;
     const minutes = Math.floor((Date.now() - (draft.since || draft.at || Date.now())) / 60000);
     return minutes < 1 ? 'hace menos de 1 min' : `hace ${minutes} min`;
 }
 async function pendingDrafts() {
+    // Fase 83: los vencidos van al final; primero lo que todavía puede registrarse.
     return (await offlineOrders.list()).filter(offlineOrders.unsynced)
-        .sort((a, b) => (a.since || a.at || 0) - (b.since || b.at || 0));
+        .sort((a, b) => (offlineOrders.expired(a) - offlineOrders.expired(b)) || (a.since || a.at || 0) - (b.since || b.at || 0));
 }
 async function openPendingTray() {
     const dialog = document.getElementById('pending-tray-dialog');
@@ -285,30 +335,43 @@ async function renderPendingTray() {
     try { drafts = offlineOrders.userName() ? await pendingDrafts() : []; }
     catch { summary.textContent = 'El almacenamiento local no está disponible en este dispositivo.'; list.replaceChildren(); return; }
     const syncing = Boolean(offlineOrders.syncing());
+    const expiredCount = drafts.filter(offlineOrders.expired).length, activeCount = drafts.length - expiredCount;
+    const expiredText = !expiredCount ? '' : expiredCount === 1 ? '1 borrador de un día anterior ya no puede registrarse.'
+        : `${expiredCount} borradores de días anteriores ya no pueden registrarse.`;
     summary.textContent = !offlineOrders.userName() ? 'Sesión sin verificar: conéctese para ver sus mesas pendientes.'
         : !drafts.length ? 'No hay mesas pendientes. Todo lo registrado en este dispositivo llegó al servidor.'
-        : `${drafts.length === 1 ? '1 mesa' : `${drafts.length} mesas`} con trabajo guardado solo en este dispositivo.${syncing ? ' Sincronizando…' : ''}`;
+        : [activeCount ? `${activeCount === 1 ? '1 mesa' : `${activeCount} mesas`} con trabajo guardado solo en este dispositivo.${syncing ? ' Sincronizando…' : ''}` : '',
+            expiredText].filter(Boolean).join(' ');
     const selected = Number(document.getElementById('pos-empresa-select')?.value);
     list.replaceChildren(...drafts.map(draft => {
+        const expired = offlineOrders.expired(draft);
         const item = document.createElement('li'); item.className = 'pending-tray-item';
-        item.dataset.status = draft.status || 'local';
+        item.dataset.status = expired ? 'expired' : draft.status || 'local';
         const lines = (draft.snapshot?.cart || []).filter(orderLinePending).length;
         item.innerHTML = `<div class="pending-tray-info"><strong>Mesa ${escapeOrderText(draft.mesa)} · ${escapeOrderText(pendingCompanyName(draft.empresa))}</strong>
             <span>${escapeOrderText(pendingStatusLabel(draft))}</span>
             <small>${escapeOrderText(pendingAge(draft))} · ${lines === 1 ? '1 producto sin registrar en Cocina' : `${lines} productos sin registrar en Cocina`}</small></div>
             <div class="pending-tray-actions"></div>`;
         const actions = item.querySelector('.pending-tray-actions');
-        const open = document.createElement('button'); open.type = 'button'; open.textContent = 'Abrir mesa';
-        if (Number(draft.empresa) !== selected) { open.disabled = true; open.title = `Seleccione ${pendingCompanyName(draft.empresa)} en el mapa para abrirla`; }
-        open.onclick = () => { document.getElementById('pending-tray-dialog').close(); openPOSOrder(draft.mesa, draft.empresa); };
         const backup = document.createElement('button'); backup.type = 'button'; backup.textContent = 'Comanda de respaldo';
         backup.disabled = !draft.snapshot?.cart?.length;
         backup.onclick = () => showBackupComanda(draft.empresa, draft.mesa);
+        if (expired) {
+            // Fase 83: se descarta en un paso; no tiene sentido abrir la mesa para resolver algo que no puede registrarse.
+            const discard = document.createElement('button'); discard.type = 'button'; discard.textContent = 'Descartar';
+            discard.className = 'pending-tray-discard';
+            discard.onclick = () => discardExpiredDraft(draft.empresa, draft.mesa);
+            actions.append(backup, discard);
+            return item;
+        }
+        const open = document.createElement('button'); open.type = 'button'; open.textContent = 'Abrir mesa';
+        if (Number(draft.empresa) !== selected) { open.disabled = true; open.title = `Seleccione ${pendingCompanyName(draft.empresa)} en el mapa para abrirla`; }
+        open.onclick = () => { document.getElementById('pending-tray-dialog').close(); openPOSOrder(draft.mesa, draft.empresa); };
         actions.append(open, backup);
         return item;
     }));
     const retry = document.getElementById('pending-tray-retry');
-    if (retry) retry.disabled = !drafts.length || syncing;
+    if (retry) retry.disabled = !activeCount || syncing;
 }
 async function retryPendingNow() {
     orderSyncBackoff(false);
@@ -336,7 +399,8 @@ function backupComandaText(draft, prepared) {
     const removed = (draft.server?.items || []).filter(item => item.enviada && !item.anulada && !cart.some(line => line.lineaId === item.lineaId));
     for (const item of removed) out.push(`ANULAR: ${orderBackupQuantity(item.enviada.cantidad ?? item.Cantidad)} x ${String(item.Descripcion || '').trim()}`);
     if (!pending.length && !removed.length) out.push('Sin productos nuevos para Cocina');
-    out.push('------------------------------', 'Se imprimirá sola al volver la', 'conexión: NO preparar dos veces.');
+    if (offlineOrders.expired(draft)) out.push('------------------------------', `Borrador del ${orderDraftDayLabel(draft)}: no se`, 'registró ni se imprimirá.');
+    else out.push('------------------------------', 'Se imprimirá sola al volver la', 'conexión: NO preparar dos veces.');
     return out.join('\n');
 }
 async function showBackupComanda(empresa, mesa) {
@@ -580,7 +644,7 @@ function orderPayload() {
         codigoPedido: orderCodeEligible() ? orderCode.trim() || null : null,
         mesa: posCurrentTable, empresa: company, turno: getTurnoValue(company, posCurrentTurnoLabel),
         mozo: document.getElementById('pos-mojo-select').value || null, nroTicket: posCurrentNroTicket,
-        version: orderVersion, fechaNegocio: new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Lima', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()),
+        version: orderVersion, fechaNegocio: offlineOrders.limaDate(),
         operacionId: orderOperation(), items: posCart.map(i => ({
             lineaId: i.lineaId, codPro: i.codPro, precioVersion: i.precioVersion, precioDerivadaDe: i.precioDerivadaDe,
             precioManualFinal: i.precioManualFinal ?? null,
@@ -725,7 +789,7 @@ async function sendOrderKitchen() {
         orderConfirmation = 'Confirmando con el servidor…'; renderOrderStatus();
         const data = await orderRequest(`/api/pos/pedido/${encodeURIComponent(posCurrentNroTicket)}/enviar-cocina`, 'POST',
             { ...orderSendAttempt, empresa: posCurrentTableEmpresa,
-                fechaNegocio: new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Lima', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()),
+                fechaNegocio: offlineOrders.limaDate(),
                 operacionId: orderOperation() });
         sessionStorage.removeItem(retryKey); orderSendAttempt = null; orderAccept(data);
         if (draft) { draft.send = false; draft.sendAttempt = null; draft.server = data; draft.status = 'confirmed'; await offlineOrders.put(draft); }

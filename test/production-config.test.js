@@ -21,8 +21,11 @@ test('configuración de producción rechaza secretos débiles y acepta variables
 test('capacidades reflejan exclusivamente configuración operativa completa', () => {
     withEnv({ PRINTER_ENABLED: 'false', PRINTER_HOST: '', BAR_PRINTER_ENABLED: 'false', BAR_PRINTER_HOST: '', MAINTENANCE_PIN_HASH: '' }, () =>
         assert.deepEqual(app.features(), { printerEnabled: false, barPrinterEnabled: false, closuresEnabled: false }));
-    withEnv({ PRINTER_ENABLED: 'true', PRINTER_HOST: '192.168.1.50', BAR_PRINTER_ENABLED: 'true', BAR_PRINTER_HOST: '192.168.1.180', MAINTENANCE_PIN_HASH: 'hash' }, () =>
+    withEnv({ PRINTER_ENABLED: 'true', PRINTER_HOST: '192.168.1.50', PRINTER_PROTOCOL: 'escpos_tcp', BAR_PRINTER_ENABLED: 'true', BAR_PRINTER_HOST: '192.168.1.180', BAR_PRINTER_PROTOCOL: 'escpos_tcp', MAINTENANCE_PIN_HASH: 'hash' }, () =>
         assert.deepEqual(app.features(), { printerEnabled: true, barPrinterEnabled: true, closuresEnabled: true }));
+    // Sin protocolo el worker no transmite: no se ofrece impresión para no encolar comandas que nunca saldrían.
+    withEnv({ PRINTER_ENABLED: 'true', PRINTER_HOST: '192.168.1.50', PRINTER_PROTOCOL: '', BAR_PRINTER_ENABLED: 'true', BAR_PRINTER_HOST: '192.168.1.180', BAR_PRINTER_PROTOCOL: '', MAINTENANCE_PIN_HASH: 'hash' }, () =>
+        assert.deepEqual(app.features(), { printerEnabled: false, barPrinterEnabled: false, closuresEnabled: true }));
 });
 
 test('Barra exige host cuando está habilitada', () => {

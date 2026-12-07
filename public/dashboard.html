@@ -14,7 +14,7 @@
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
     <script src="brand.js?v=76"></script>
     <script src="sw-register.js?v=82"></script>
-    <link rel="stylesheet" href="style.css?v=80">
+    <link rel="stylesheet" href="style.css?v=86">
     <link rel="stylesheet" href="responsive.css?v=77">
     <link rel="stylesheet" href="/vendor/fontawesome/css/all.min.css">
 </head>
@@ -91,9 +91,16 @@
                     <button id="offline-prepare-button" class="offline-prepare-button" type="button" onclick="prepareOfflineShift()">Preparar offline</button>
                 </header>
                 <small id="offline-preparation-status" class="offline-status-announcement" role="status"></small>
+                <div id="pos-printer-banner" class="pos-printer-banner" role="alert" hidden>
+                    <i class="fas fa-print" aria-hidden="true"></i><span class="pos-printer-banner-text"></span>
+                    <button type="button" onclick="tableWatchUI.openDialog()">Ver mesas afectadas</button>
+                </div>
                 <div class="pos-connectivity" data-connectivity-indicator data-state="checking" role="status" aria-live="polite">
                     <span class="pos-connectivity-state">Verificando conexión</span>
                     <button type="button" class="pos-connectivity-pending" onclick="openPendingTray()" aria-haspopup="dialog">Mesas pendientes: 0</button>
+                    <button type="button" id="pos-watch-pill" class="pos-watch-pill" onclick="tableWatchUI.openDialog()" aria-haspopup="dialog" hidden>
+                        <i class="fas fa-bell" aria-hidden="true"></i> <span class="pos-watch-count">0 avisos</span>
+                    </button>
                     <span class="pos-connectivity-age"></span>
                 </div>
 
@@ -163,7 +170,7 @@
                                     <h1><span class="pos-title-desktop">Ticket de Venta - </span><span class="pos-title-mobile">Mesa </span><span class="pos-title-desktop">Mesa </span><span id="pos-current-table">0</span></h1>
                                 </div>
                                 <span id="pos-preventa-badge" class="preventa-badge" style="display:none"><i class="fas fa-lock"></i> PREVENTA - Solo Visualización</span>
-                                <span id="pos-order-timer">00:00</span>
+                                <span id="pos-order-timer" title="Tiempo de mesa no disponible">—</span>
                                 <button id="pos-header-toggle" class="pos-header-toggle" type="button" onclick="toggleMobilePOSHeader()" aria-expanded="false" aria-controls="pos-header-actions-region" aria-label="Mostrar acciones de la mesa"><i class="fas fa-chevron-down" aria-hidden="true"></i></button>
                             </div>
                             <span id="holiday-order-indicator" class="holiday-indicator" role="status" hidden></span>
@@ -257,6 +264,7 @@
                                 <button id="order-retry-save" hidden onclick="guardarMesa()">Reintentar guardado</button>
                                 <button id="order-review-conflict" hidden onclick="reviewOrderConflict()">Revisar versión actual</button>
                                 <small id="order-print-status" role="status"></small>
+                                <button id="order-watch-alert" class="order-watch-alert" type="button" onclick="tableWatchUI.openDialog()" hidden><i class="fas fa-triangle-exclamation" aria-hidden="true"></i> <span></span></button>
                             </div>
                             <div class="order-primary-actions">
                                 <button id="btn-enviar-cocina" class="btn-send-kitchen" onclick="sendOrderKitchen()"><i class="fas fa-fire-burner"></i> <span>Enviar a Cocina</span></button>
@@ -484,6 +492,11 @@
             <div class="order-dialog-actions"><button type="button" onclick="shareBackupComanda()">Compartir o copiar</button><button type="button" onclick="hideBackupComanda()">Volver a la lista</button></div>
         </div>
     </dialog>
+    <dialog id="watch-alerts-dialog" class="order-dialog watch-alerts-dialog" aria-labelledby="watch-alerts-title">
+        <div class="order-dialog-heading"><h2 id="watch-alerts-title">Avisos de comandas</h2><button type="button" onclick="document.getElementById('watch-alerts-dialog').close()" aria-label="Cerrar">×</button></div>
+        <p id="watch-alerts-summary" role="status"></p>
+        <ul id="watch-alerts-list" class="watch-alerts-list"></ul>
+    </dialog>
     <div id="pos-sync-toast" class="pos-sync-toast" role="status" aria-live="polite" hidden></div>
     <dialog id="order-conflict-dialog" class="order-dialog" aria-label="Revisar conflicto">
         <h2>El pedido cambió</h2><h3>Tu borrador (conservado)</h3><pre id="order-conflict-local"></pre>
@@ -494,10 +507,12 @@
     <dialog id="holiday-review-dialog" class="order-dialog" aria-labelledby="holiday-review-title"><h2 id="holiday-review-title">La tarifa cambió</h2><p>Revise los precios de las líneas nuevas. Las líneas guardadas y los ajustes manuales conservan sus importes.</p><ul id="holiday-review-list"></ul><div class="order-dialog-actions"><button onclick="document.getElementById('holiday-review-dialog').close()">Conservar borrador</button><button onclick="acceptHolidayPrices()">Aceptar precios y guardar</button></div></dialog>
     <script src="holiday-prices.js?v=61"></script>
     <script src="order-math.js?v=59"></script>
-    <script src="offline-orders.js?v=80"></script>
-    <script src="connectivity.js?v=80"></script>
-    <script src="orders-ui.js?v=80"></script>
-    <script src="script.js?v=82"></script>
+    <script src="offline-orders.js?v=83"></script>
+    <script src="table-watch.js?v=86"></script>
+    <script src="connectivity.js?v=83"></script>
+    <script src="orders-ui.js?v=86"></script>
+    <script src="script.js?v=86"></script>
+    <script src="table-watch-ui.js?v=86"></script>
 </body>
 
 </html>

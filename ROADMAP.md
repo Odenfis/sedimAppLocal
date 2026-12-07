@@ -1797,6 +1797,8 @@ La exportación se guarda en `backups/`, carpeta excluida de Git por contener da
 - Los registros `slow_sql` añaden un identificador de consulta sin parámetros ni contenido comercial para pedidos y precios, y nombres de operación para otras lecturas POS. Se mantienen los tiempos y referencias existentes; no se cambian pool, timeout SQL, esquema ni transacciones.
 - Verificación local: `npm run check`, `git diff --check`, 79/79 pruebas unitarias y 161/163 pruebas de interfaz de pedidos en la primera suite completa. Los dos casos visuales fallaron porque el cursor quedó sobre el botón inspeccionado; tras estabilizarlo, ambos pasaron. Los seis casos focalizados de apertura, offline y conflictos y el caso adicional de reconciliación sin preparación también pasaron. La suite completa aún no se ha repetido tras estabilizar la prueba.
 - Pendiente en producción: confirmar versión instalada y conservar respaldo, recoger registros con marca de tiempo y `X-Request-Id`, identificar la consulta lenta, esperas/bloqueos y recursos de SQL Server en el equipo Windows, aplicar una corrección dirigida y repetir el piloto en una tablet con Cocina. Esta fase no se declara instalada ni resuelta en producción.
+- Diagnóstico del 23/11/2026 (cliente, versión de las Fases 79–82): la consulta lenta es la del tablero de Cocina, `GET /api/cocina/pedidos` → `loadKitchenBoard` (`queryId e39aedb8e8d852ef`, consulta 3 de la petición). En 10 minutos hubo cinco timeouts de unos 10 s (`sql_timeout`, igual a `DB_REQUEST_TIMEOUT_MS`) y dos lecturas de unos 4,5 s. Dos peticiones respondieron 504. Otra respondió 200 con la copia anterior del tablero (`kitchen_snapshot source=stale`, 25 s). El pool estaba libre (`pending=0`, `borrowed=0`), así que el retraso está en SQL Server y probablemente se debe a esperas por bloqueos, no a falta de conexiones. Además, «Limpiar tablero» (`INSERT Cocina_visibilidad`, `queryId e28b488ca143c2ca`) tardó 3,4 s. `lib/` no cambió en esa versión. El resto de la operación respondió en menos de 65 ms.
+- Siguiente paso: obtener `sedimapp-cocina.log` (RCSI y solicitudes bloqueadas) y, durante un episodio, la sesión bloqueadora en SSMS (`blocking_session_id`, `program_name`, texto). No activar RCSI en producción sin una prueba aparte, porque afecta también al POS contable.
 
 ---
 
@@ -1878,7 +1880,7 @@ La exportación se guarda en `backups/`, carpeta excluida de Git por contener da
 
 ---
 
-## Fase 79: Preparación offline automática y mesas ocupadas precargadas (Implementada en código; piloto en cliente pendiente)
+## Fase 79: Preparación offline automática y mesas ocupadas precargadas (Piloto en cliente aprobado 23/11/2026; resto de tablets pendiente)
 
 - La preparación offline ya no depende de que el mesero pulse el botón. Se ejecuta sola 30 s después de verificar la sesión y luego se revisa cada minuto. Solo se repite si alguna empresa lleva 10 minutos o más sin prepararse, si la app está visible y con conexión, y si no hay un guardado ni una sincronización en curso. El botón se conserva para actualizar manualmente y muestra cuántas mesas ocupadas quedaron guardadas.
 - Además de mesas, productos, categorías y mozos, se descarga en serie el pedido de cada mesa ocupada de las tres empresas, para que pueda abrirse sin conexión aunque no se haya abierto antes en ese dispositivo. La descarga se detiene ante el primer fallo de red o 5xx para no sumar carga a SQL (Fase 71), y omite la mesa abierta en pantalla.
@@ -1890,7 +1892,7 @@ La exportación se guarda en `backups/`, carpeta excluida de Git por contener da
 
 ---
 
-## Fase 80: Bandeja de pendientes, comanda de respaldo y reintentos espaciados (Implementada en código; piloto en cliente pendiente)
+## Fase 80: Bandeja de pendientes, comanda de respaldo y reintentos espaciados (Piloto en cliente aprobado 23/11/2026; resto de tablets pendiente)
 
 - El contador «Mesas pendientes» del mapa y del pedido es ahora un botón que abre la bandeja. Cada mesa muestra su empresa, su estado («Envío a Cocina pendiente», «Cambios por guardar», «Resultado incierto», «Conflicto», «El turno cambió», «Falta elegir el mozo»), desde cuándo está pendiente y cuántos productos faltan registrar en Cocina. Desde ahí se puede abrir la mesa si pertenece a la empresa seleccionada, ver su comanda de respaldo o pulsar «Reintentar ahora», que verifica la sesión y procesa la cola sin esperar.
 - **Comanda de respaldo**: es un texto legible marcado «*** COMANDA NO REGISTRADA ***» con mesa, empresa, mozo, código, hora, productos pendientes con sus notas, cantidades anteriores y las anulaciones de líneas ya enviadas. El pie advierte que se imprimirá sola al volver la conexión. Con HTTPS se puede compartir o copiar; en HTTP, sin esas funciones del navegador, el texto queda seleccionado para copiarlo o mostrarlo en Cocina.
@@ -1904,7 +1906,7 @@ La exportación se guarda en `backups/`, carpeta excluida de Git por contener da
 
 ---
 
-## Fase 81: HTTPS en la red local con CA propia (Implementada en código; prueba en Mac y piloto en cliente pendientes)
+## Fase 81: HTTPS en la red local con CA propia (Piloto en cliente aprobado 23/11/2026; resto de tablets pendiente)
 
 - `lib/local-tls.js` agrega HTTPS opcional que convive con HTTP. Con `HTTPS_ENABLED=true`, el servidor escucha además en `HTTPS_PORT` (3443 por defecto) con `certs/server.crt` y `certs/server.key`. Si faltan o son inválidos, solo se registra el error y HTTP sigue atendiendo: un problema de certificados nunca detiene el restaurante. `HTTPS_PORT` se valida al arrancar y debe ser distinto de `PORT`.
 - Con `HTTPS_REDIRECT=true`, solo se redirige la navegación GET/HEAD de páginas. Las API, `/healthz`, `/ca.crt`, `/tls-info` y `/instalar-certificado` siguen por HTTP, para no romper pestañas abiertas, guardados en curso ni la instalación de la CA. No se envía HSTS, así que volver a HTTP es posible.
@@ -1916,7 +1918,7 @@ La exportación se guarda en `backups/`, carpeta excluida de Git por contener da
 
 ---
 
-## Fase 82: La app abre sin red (service worker y modo sin conexión) (Implementada en código; probada en Android contra la Mac; piloto en cliente pendiente)
+## Fase 82: La app abre sin red (service worker y modo sin conexión) (Piloto en cliente aprobado 23/11/2026; resto de tablets pendiente)
 
 - `public/sw.js` se registra mediante `sw-register.js` en `dashboard.html` y `login.html`, solo en contexto seguro (HTTPS de la Fase 81 o localhost). En HTTP no hace nada.
 - **Páginas:** se piden primero a la red con un límite de 4 s; sin respuesta, se usa la copia guardada. `/` y otras rutas sin copia abren `dashboard.html`, así que el acceso de la pantalla de inicio funciona sin red.
@@ -1937,26 +1939,114 @@ La exportación se guarda en `backups/`, carpeta excluida de Git por contener da
 
 ---
 
+## Fase 83: Borradores de días anteriores (Implementada en código; instalación en cliente pendiente)
+
+- Caso del 25/11/2026: el PC servidor mostraba «La más antigua lleva 36622 min sin registrarse». Era la Mesa 9 de Cocinería, del 31/10, en «Conflicto», con 2 productos. Se descartó a mano desde la mesa; estaba libre y sin pedido.
+- Causa: el servidor ya rechaza cualquier guardado o envío con una fecha de negocio distinta a la de hoy (`ORDER_BUSINESS_DATE_CHANGED`, `lib/orders.js`). El cliente lo trataba como un conflicto genérico (`blocked`), que la cola salta. El borrador no podía registrarse nunca, pero mantenía el aviso rojo, el contador de pendientes y la pantalla encendida para siempre. Limpiarlo exigía abrir la mesa, revisar la versión actual y descartar.
+- `offlineOrders.expired(draft)`: un borrador sin sincronizar está vencido si la fecha que la cola enviaría (`pending.fechaNegocio` o `snapshot.fechaNegocio`) es anterior a hoy en Lima, o si el servidor ya respondió `ORDER_BUSINESS_DATE_CHANGED` (`status = 'expired'`). La fecha de Lima se centraliza en `offlineOrders.limaDate()` y reemplaza tres fórmulas repetidas.
+- Cola: los vencidos no se reenvían. Un rechazo por cambio de día deja `status = 'expired'` en lugar de `blocked`.
+- Indicador: los vencidos no cuentan en «Mesas pendientes», en «La más antigua…» ni en el wake lock. Se muestra una línea neutra, sin rojo: «1 borrador de un día anterior por revisar».
+- Bandeja: los vencidos van al final, con borde gris, «Del 31/10 · ya no puede registrarse», «Comanda de respaldo» (pie: «no se registró ni se imprimirá») y «Descartar», que confirma mostrando los productos. «Reintentar ahora» solo considera los pendientes de hoy.
+- Al abrir una mesa con borrador vencido se pide confirmación para descartarlo y se carga el pedido real. Antes, sin preparación offline, la mesa quedaba bloqueada con «conserva cambios locales que necesitan revisión». Si el borrador vence con la mesa abierta, se usa el flujo existente «Revisar versión actual».
+- Sin cambios de backend, API, SQL, migraciones ni impresión. Recursos: `style.css?v=83`, `offline-orders.js?v=83`, `connectivity.js?v=83`, `orders-ui.js?v=83`, `script.js?v=83`; el service worker toma las nuevas versiones por el `?v=`.
+- Verificación local: `npm run check`, `git diff --check`, 92/92 pruebas unitarias y 222/222 de interfaz (la suite completa se corrió antes de dos ajustes visuales finales; tras ellos pasaron las 38 pruebas de pendientes, borradores, offline y conflictos). Hay 4 pruebas nuevas: vencido sin alarma y descartado desde la bandeja; rechazo por cambio de día marcado como vencido; apertura de mesa con borrador vencido; conflicto del mismo día sin cambios. Capturas revisadas a 390 px en modo claro y oscuro.
+- Fuera de alcance: desactivar la preparación offline automática en el PC servidor. Son unas 20 consultas cada 10 minutos por equipo y las consultas del POS respondían en menos de 65 ms; los timeouts están en el tablero de Cocina (Fase 71).
+- Pendiente: instalar en el cliente y, antes de migrar cada tablet a HTTPS, revisar su bandeja y descartar los vencidos que aparezcan.
+
+---
+
+## Fase 84: Causas raíz de comandas que no se imprimen (Implementada en código; instalación en cliente pendiente)
+
+- Origen (02/12/2026): a veces el mozo envía y la comanda no sale, y nadie lo nota hasta que el cliente reclama. Se revisó todo el camino tablet → servidor → cola → impresora. Siguen abiertas estas causas: olvido de pulsar Enviar; borradores offline que no se reenvían (`blocked`, `expired`, `shift`); impresora apagada más de unos 30 s, que dejaba `error` definitivo tras 3 intentos; `incierto` sin reintento (es correcto, para no duplicar papel); `ENABLED` activo sin `PROTOCOL`, que encolaba trabajos que el worker nunca transmite; impresora deshabilitada al enviar (no se crea trabajo); falta de papel o tapa abierta (la impresora acepta los bytes y el estado queda `enviado`); un `error` de un envío anterior tapado por un envío posterior que sí imprimió; doble cabecera «REIMPRESIÓN» al reimprimir una reimpresión.
+- Reintentos espaciados (`lib/print-worker.js`): un fallo **antes de transmitir** se reintenta a los 10, 20, 30, 60, 60, 60 y 60 s, unos 5 min en total, antes de quedar en `error`. Es seguro porque no salió papel. Un fallo durante la transmisión sigue en `incierto`, sin reintento automático.
+- Configuración única (`lib/print-config.js`): la ruta de envío, el worker y `features()` exigen `ENABLED=true`, `HOST` y `PROTOCOL=escpos_tcp`. Al arrancar se advierte en los registros si falta algo. Una configuración incompleta deja de crear trabajos que nunca saldrían; el envío queda visible como «comanda no impresa» (Fase 85).
+- Reimpresión (`/envios/:envio/reimprimir`): parte siempre del trabajo original y nunca repite la cabecera. Si el envío no tuvo trabajo (impresora deshabilitada en ese momento), reconstruye la comanda de ese destino a partir del envío congelado (`Cabecera` + `Movimiento` + `Impresion_linea_destinos`).
+- Sin cambios en tablas existentes, idempotencia ni flujo de envío.
+
+---
+
+## Fase 85: Vigilancia de comandas en el servidor (Implementada en código; instalación en cliente pendiente)
+
+- Migración `017_table_watch.sql`, solo aditiva y conforme a la política de migraciones:
+  - `Pedido_pendientes(NroTicket, Desde)`: desde cuándo la mesa tiene productos guardados sin enviar. Se marca al guardar y se borra en cada envío.
+  - `Impresion_avisos_confirmados(EnvioId, Destino, Usuario, Fecha)`: confirmación humana de que el área recibió la comanda.
+  - Índice `IX_Cocina_envio_detalles_envio`.
+  - Ambas tablas se limpian en la purga de cierre y en el archivo de borradores huérfanos.
+- `GET /api/pos/tables/vigilancia?empresa=` (`lib/table-watch.js`): una sola consulta por empresa con los tickets activos. Para cada uno devuelve:
+  - mesa, mozo, usuario que la trabajó, tiempo abierta y tiempo sin enviar;
+  - cada envío y destino **sin resolver**: no hay trabajo `enviado` ni confirmación. Se informa `sin_comanda`, `error`, `incierto` o `en_cola` con su antigüedad. Así un fallo antiguo no queda tapado por un envío posterior.
+  - el estado de cada impresora habilitada: `caida` si el último resultado de las últimas 2 h fue `error`, `reintentando` si hay trabajos en reintento.
+- Los tiempos se calculan en SQL (segundos), así el reloj de cada tablet no influye. La lectura se comparte 3 s por empresa y se invalida con cada evento SSE de mesa, cocina o impresión, para que muchas tablets no multipliquen consultas.
+- `POST /api/pos/pedido/:nro/envios/:envio/confirmar-aviso` con `{empresa, destino}`: idempotente. Emite `mesa_updated` para que todas las tablets quiten el aviso.
+- Umbrales por entorno: `WATCH_QUEUE_SECONDS` (por defecto 120) y `WATCH_UNSENT_MINUTES` (por defecto 5).
+- Reglas puras compartidas en `public/table-watch.js`, que usan el cliente y las pruebas.
+
+---
+
+## Fase 86: Mapa de Mesas con tiempo y avisos de comanda (Implementada en código; validación física pendiente)
+
+- Principio de UX: sin aviso significa que todo está bien. Solo se marca lo que requiere una acción, y cada aviso trae su solución.
+- Tarjeta ocupada: «🕒 23 min» desde la apertura, que avanza solo. El color de estado no cambia. Si hay problema, se muestra **un** chip con icono y texto:
+  - Rojo «Comanda no impresa · Cocina»: `error`, `incierto` o sin trabajo; borde con pulso que respeta `prefers-reduced-motion`.
+  - Rojo «Comanda sin imprimir · Barra»: en cola por más de 2 min.
+  - Rojo «No llegó al servidor»: borrador local bloqueado o vencido.
+  - Ámbar «Sin enviar · 6 min»: productos sin enviar por más de 5 min.
+  - Ámbar «Sin sincronizar»: borrador local con más de 2 min.
+- Píldora «N avisos» junto a «Mesas pendientes». Abre «Avisos de comandas» con mesa, mozo, motivo y antigüedad, y estas acciones:
+  - **Reimprimir Cocina (envío N)**: sin confirmación si el papel seguro no salió (`error`, sin trabajo); pide confirmación si es `incierto`.
+  - **Cocina ya lo tiene**: confirmación humana, quita el aviso en todas las tablets.
+  - **Abrir mesa** y **Mesas pendientes**.
+- Banner único «Impresora de Cocina no responde (hace 5 min)…» con «Ver mesas afectadas»: una causa se muestra una vez, no como diez mesas rojas sin explicación.
+- Aviso físico: toast rojo + vibración + tono de dos notas (distinto del de éxito de la Fase 80), **solo** en la tablet del usuario que trabajó la mesa (`Ticket_c.Usuario`) o que tiene el borrador. Suena una vez y deja un único recordatorio a los 5 min. Tocar el toast abre la bandeja. `notifyPendingRegistered` ahora usa `notifyWaiter`.
+- En el pedido, `#pos-order-timer` (antes un «00:00» fijo) muestra el tiempo de la mesa, o «—» si no se conoce. Si la mesa tiene una comanda sin imprimir, aparece el botón «Comanda no impresa · Cocina: resolver».
+- Independiente de la carga de mesas: si el servidor no ofrece vigilancia (404/503) o no hay red, el mapa queda exactamente como antes. Se consulta tras cada evento SSE y cada 30 s solo con el Mapa o un pedido a la vista.
+- Recursos: `style.css?v=86`, `table-watch.js?v=86` (nuevo), `orders-ui.js?v=86`, `script.js?v=86` y `table-watch-ui.js?v=86` (nuevo). El service worker toma las nuevas versiones por el `?v=`.
+- Verificación local de las Fases 84–86:
+  - `npm run check` y `git diff --check`.
+  - 108/108 pruebas unitarias; nuevas: `print-worker.test.js` y `table-watch.test.js`.
+  - 50/50 escenarios SQL; 3 nuevos: pendiente marcado y limpiado, envío sin trabajo reconstruido al reimprimir, error anterior visible tras un envío exitoso, impresora caída y confirmación idempotente.
+  - 230/230 pruebas de interfaz; 7 nuevas, una de ellas en Android y iPad (WebKit).
+  - Capturas revisadas en tablet y celular.
+- Pendiente en cliente:
+  - Desconectar la impresora de Cocina y enviar: debe verse el chip rojo y el banner; al reconectar dentro de unos 5 min, la comanda sale sola.
+  - Guardar sin enviar 5 min: chip ámbar.
+  - Tablet en modo avión, enviar y esperar 2 min: «Sin sincronizar».
+  - Confirmar que el tono y la vibración se distinguen en el salón.
+
+---
+
+## Fase 87: Detectar papel agotado o tapa abierta (Propuesta; requiere validación física)
+
+- Problema: con papel agotado o tapa abierta, la impresora acepta los bytes y el trabajo queda `enviado`. Ni la Fase 84 ni la 85 pueden verlo.
+- Propuesta: con `PRINTER_STATUS_CHECK=true` (desactivado por defecto), `lib/escpos-tcp.js` consulta `DLE EOT 2/4` antes de transmitir. Si hay papel agotado o tapa abierta, el fallo es «antes de transmitir». Eso activa los reintentos de la Fase 84 y el banner «Impresora de Cocina sin papel».
+- Solo se activa después de probarlo con los modelos reales de Cocina y Barra: el soporte de estado en tiempo real varía según el fabricante.
+
+---
+
 ## Pendientes antes y durante el piloto del lunes 23/11/2026 (Fases 79–82)
 
-Estado al 20/11/2026: Fases 79–82 implementadas y probadas en la Mac con un Android real. **Nada está en commit**: el cambio está solo en el equipo de desarrollo.
+Estado al 23/11/2026: Fases 79–82 en commit y push, instaladas en el cliente. Etapa 1 (HTTP) y Etapa 2 (HTTPS en una tablet piloto) aprobadas, incluida la prueba sin conexión en producción.
 
 ### Antes del lunes (en la Mac de desarrollo)
-- [ ] Correr toda la verificación: `npm run check`, `git diff --check`, pruebas unitarias y de interfaz (última corrida: 92/92 y 218/218).
-- [ ] Ensayar la etapa 1 tal como la verá el cliente: `HTTPS_ENABLED=false` (o sin la línea), `docker compose up -d --build app` y uso desde un celular y una tablet por `http://IP:3000`. Debe verse la bandeja de pendientes y la preparación automática, sin service worker y sin cambios de comportamiento para los equipos en HTTP.
-- [ ] Hacer el commit y el push. Es imprescindible, porque `actualizar.bat` hace `git pull` en el cliente. `certs/` no se sube: el cliente genera su propia CA.
-- [ ] Si se sigue probando en HTTP en la Mac, volver a abrir esa dirección en el celular. El almacenamiento local de HTTP y el de HTTPS son distintos.
+- [x] Correr toda la verificación: `npm run check`, `git diff --check`, pruebas unitarias y de interfaz (última corrida: 92/92 y 218/218).
+- [x] Ensayar la etapa 1 tal como la verá el cliente: `HTTPS_ENABLED=false` (o sin la línea), `docker compose up -d --build app` y uso desde un celular y una tablet por `http://IP:3000`. Debe verse la bandeja de pendientes y la preparación automática, sin service worker y sin cambios de comportamiento para los equipos en HTTP.
+- [x] Hacer el commit y el push. Es imprescindible, porque `actualizar.bat` hace `git pull` en el cliente. `certs/` no se sube: el cliente genera su propia CA.
+- [x] Si se sigue probando en HTTP en la Mac, volver a abrir esa dirección en el celular. El almacenamiento local de HTTP y el de HTTPS son distintos.
 
 ### El lunes en el cliente (Windows + Docker; detalle en `ACTUALIZACION_CLIENTE.md`)
-- [ ] Respaldo de la base de datos antes de ejecutar `actualizar.bat`.
-- [ ] Etapa 1: actualizar a la versión con HTTP (sin cambios en `.env`) y validar el servicio normal.
-- [ ] Anotar la IP del servidor Windows y fijarla como estática en el propio equipo antes de generar el certificado.
-- [ ] Ejecutar `generar-certificado.bat`, activar `HTTPS_ENABLED=true` (con `HTTPS_REDIRECT=false` y `COOKIE_SECURE=false`) y confirmar `HTTPS running on port 3443` en los registros. Si Windows pregunta, permitir Docker en el firewall para redes privadas.
-- [ ] Etapa 2 en una sola tablet piloto: confirmar «Mesas pendientes: 0», tener a mano su PIN o patrón (Android lo exige para instalar la CA), instalar el certificado y volver a añadir la app a la pantalla de inicio desde `https://IP:3443`.
-- [ ] Repetir en el cliente la prueba sin red: modo avión, cierre forzado de Chrome, reapertura que muestre «sin conexión» y el borrador, y al reconectar una sola comanda en Cocina.
-- [ ] Si algo falla, volver atrás según `ACTUALIZACION_CLIENTE.md` (`HTTPS_ENABLED=false`; la tablet vuelve a la dirección HTTP).
+- [x] Respaldo de la base de datos antes de ejecutar `actualizar.bat`.
+- [x] Etapa 1: actualizar a la versión con HTTP (sin cambios en `.env`) y validar el servicio normal.
+- [x] Anotar la IP del servidor Windows y fijarla como estática en el propio equipo antes de generar el certificado.
+- [x] Ejecutar `generar-certificado.bat`, activar `HTTPS_ENABLED=true` (con `HTTPS_REDIRECT=false` y `COOKIE_SECURE=false`) y confirmar `HTTPS running on port 3443` en los registros. Si Windows pregunta, permitir Docker en el firewall para redes privadas.
+- [x] Etapa 2 en una sola tablet piloto: confirmar «Mesas pendientes: 0», tener a mano su PIN o patrón (Android lo exige para instalar la CA), instalar el certificado y volver a añadir la app a la pantalla de inicio desde `https://IP:3443`.
+- [x] Repetir en el cliente la prueba sin red: modo avión, cierre forzado de Chrome, reapertura que muestre «sin conexión» y el borrador, y al reconectar una sola comanda en Cocina.
+- Vuelta atrás según `ACTUALIZACION_CLIENTE.md` (`HTTPS_ENABLED=false`; la tablet vuelve a la dirección HTTP): no fue necesaria.
+- Observación del 23/11: durante la Etapa 1 aparecieron `slow_sql` de unos 10 s en `GET /api/cocina/pedidos`. No se relacionan con las Fases 79–82; ver el diagnóstico en la Fase 71.
 
 ### Después del piloto (no antes del lunes)
 - [ ] Fase D del plan: fusión automática de conflictos simples en `orderSyncOne`. Si el borrador solo agrega líneas, se rebasa sobre el pedido actual en lugar de bloquearlo. Se deja para después de validar una semana en producción, porque cambia el flujo de envío.
 - [ ] Opcional: refrescar el snapshot local de otras mesas al recibir `mesa_updated` por SSE.
-- [ ] Extender HTTPS al resto de tablets y, cuando todas estén migradas, evaluar `HTTPS_REDIRECT=true` y `COOKIE_SECURE=true`.
+- [ ] Extender HTTPS al resto de tablets después de un turno completo sin incidencias en la piloto, con «Mesas pendientes: 0» antes de cambiar cada una. Cuando todas estén migradas, evaluar `HTTPS_REDIRECT=true` y `COOKIE_SECURE=true`.
+- [ ] Fases 84–86: instalar en el cliente (se aplica la migración 017 al arrancar) y validar en un turno: impresora desconectada, mesa sin enviar 5 min y tablet en modo avión. Ajustar `WATCH_QUEUE_SECONDS` y `WATCH_UNSENT_MINUTES` si los avisos llegan demasiado pronto o tarde.
+- [ ] Fase 87: probar `DLE EOT` con los modelos reales de impresora antes de activar `PRINTER_STATUS_CHECK`.
+- [ ] Fase 71: medir bloqueos del tablero de Cocina (RCSI, `sedimapp-cocina.log` y sesión bloqueadora en SSMS) y aplicar una corrección dirigida.

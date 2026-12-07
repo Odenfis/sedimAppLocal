@@ -12,6 +12,7 @@ const activeShift = require('./lib/active-shift');
 const holidayPrices = require('./lib/holiday-prices');
 const { employeeEligibilitySql } = require('./lib/employee-scope');
 const localTls = require('./lib/local-tls');
+const { printerConfigured, printerConfigWarnings } = require('./lib/print-config');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -28,8 +29,8 @@ const LOGIN_LOCK_MS = 5 * 60 * 1000;
 function enabled(value) { return String(value).toLowerCase() === 'true'; }
 function features() {
     return {
-        printerEnabled: enabled(process.env.PRINTER_ENABLED) && Boolean(process.env.PRINTER_HOST),
-        barPrinterEnabled: enabled(process.env.BAR_PRINTER_ENABLED) && Boolean(process.env.BAR_PRINTER_HOST),
+        printerEnabled: printerConfigured(process.env, 'cocina'),
+        barPrinterEnabled: printerConfigured(process.env, 'barra'),
         closuresEnabled: Boolean(process.env.MAINTENANCE_PIN_HASH)
     };
 }
@@ -209,7 +210,10 @@ app.get('/api/events', isAuthenticated, (req, res) => {
     });
 });
 
+const WATCH_EVENTS = new Set(['mesa_updated', 'cocina_updated', 'impresion_updated']);
 function broadcastSSE(event) {
+    // Fase 85: la vigilancia de comandas se vuelve a leer tras cualquier cambio de mesa, cocina o impresión.
+    if (WATCH_EVENTS.has(event?.type)) require('./lib/table-watch').invalidate(event.empresa);
     const data = `data: ${JSON.stringify(event)}\n\n`;
     for (const client of sseClients) {
         client.write(data);
@@ -409,6 +413,7 @@ app.use((error, req, res, next) => {
 
 async function start() {
     validateProductionConfig();
+    for (const warning of printerConfigWarnings(process.env)) console.warn(warning);
     const MAX_REINTENTOS = 12;
     for (let intento = 1; intento <= MAX_REINTENTOS; intento++) {
         try {

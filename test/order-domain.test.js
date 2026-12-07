@@ -72,9 +72,10 @@ test('el generador produce una COMANDA DE BARRA con el mismo encabezado y conten
     assert.match(doc, /Pisco sour/);
     assert.doesNotMatch(doc, /COMANDA DE COCINA/);
 });
-test('solo reintenta fallos explícitamente anteriores a transmisión, máximo 3', () => {
+test('solo reintenta fallos explícitamente anteriores a transmisión, con reintentos espaciados (Fase 84)', () => {
     assert.equal(classifyFailure({ beforeTransmission: true }, 1), 'en_cola');
-    assert.equal(classifyFailure({ beforeTransmission: true }, 3), 'error');
+    assert.equal(classifyFailure({ beforeTransmission: true }, 3), 'en_cola');
+    assert.equal(classifyFailure({ beforeTransmission: true }, 8), 'error');
     assert.equal(classifyFailure(new Error('connection reset'), 1), 'incierto');
     assert.equal(classifyFailure({ beforeTransmission: false }, 2), 'incierto');
 });

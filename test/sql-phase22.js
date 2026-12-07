@@ -6,7 +6,7 @@ const fs = require('fs'), path = require('path'), assert = require('node:assert/
 const { randomUUID } = require('node:crypto');
 const sql = require('mssql');
 const schema = 'phase22_test_' + randomUUID().replaceAll('-', '');
-const tables = ['Cocina_visibilidad_operaciones','Cocina_visibilidad','Pedido_guardados','Pedido_traslados','Precios','Precios_feriado_config','Precios_feriado_historial','Ticket_c','Ticket_d','Cocina_pedidos','Cocina_pedidos_legacy','Pedido_control','Pedido_lineas','Pedido_residuos_archivo','Cocina_envios','Cocina_envio_detalles','Cocina_estados','Impresion_trabajos','Impresion_linea_rutas','Impresion_linea_destinos','Impresion_trabajo_destinos','Impresion_barra_trabajos','Cierres_turno','Cierre_turno_archivos','Cierre_turno_operaciones','Web_sessions','Migrations','Mesas','Productos','Lineas','Empleados','Valores','Tablas'];
+const tables = ['Cocina_visibilidad_operaciones','Cocina_visibilidad','Pedido_guardados','Pedido_traslados','Precios','Precios_feriado_config','Precios_feriado_historial','Ticket_c','Ticket_d','Cocina_pedidos','Cocina_pedidos_legacy','Pedido_control','Pedido_lineas','Pedido_residuos_archivo','Cocina_envios','Cocina_envio_detalles','Cocina_estados','Impresion_trabajos','Pedido_pendientes','Impresion_avisos_confirmados','Impresion_linea_rutas','Impresion_linea_destinos','Impresion_trabajo_destinos','Impresion_barra_trabajos','Cierres_turno','Cierre_turno_archivos','Cierre_turno_operaciones','Web_sessions','Migrations','Mesas','Productos','Lineas','Empleados','Valores','Tablas'];
 const names = new RegExp('(?<![#\\w.\\[])\\b(' + tables.join('|') + ')\\b', 'gi');
 const dboNames = new RegExp('\\bdbo\\.(' + tables.join('|') + ')\\b', 'gi');
 const originalQuery = sql.Request.prototype.query;
@@ -28,7 +28,10 @@ async function main() {
     };
     let passed = 0;
     const suitePrinterEnabled = process.env.PRINTER_ENABLED, suitePrinterHost = process.env.PRINTER_HOST;
+    const suitePrinterProtocol = process.env.PRINTER_PROTOCOL, suiteBarProtocol = process.env.BAR_PRINTER_PROTOCOL;
     process.env.PRINTER_ENABLED = 'true'; process.env.PRINTER_HOST = '127.0.0.1';
+    // Fase 84: la ruta solo encola comandas si el worker podrá transmitirlas (protocolo escpos_tcp).
+    process.env.PRINTER_PROTOCOL = 'escpos_tcp'; process.env.BAR_PRINTER_PROTOCOL = 'escpos_tcp';
     try {
         await pool.request().query(`
             CREATE TABLE Ticket_c(NroTicket CHAR(20) PRIMARY KEY,NroMesa INT NOT NULL,Mozo INT NOT NULL,Total MONEY NOT NULL,Estado INT NOT NULL,
@@ -1014,13 +1017,82 @@ async function main() {
         } finally { if(transferPin===undefined)delete process.env.MAINTENANCE_PIN_HASH;else process.env.MAINTENANCE_PIN_HASH=transferPin; }
         passed++;console.log('✓ closure blocks pending transfer notices, archives them with audit, and purges their foreign keys safely');
 
+        // Fase 85: vigilancia de comandas sobre datos reales de la cola.
+        await pool.request().query('INSERT Mesas VALUES(120,2,1)');
+        const tableWatch = require('../lib/table-watch');
+        const watch = async () => { tableWatch.invalidate(); const r = await call('get','/api/pos/tables/vigilancia',{}, {}, {empresa:2}); assert.equal(r.status,200,JSON.stringify(r)); return r; };
+        const watched = async () => (await watch()).mesas.find(m => m.mesa === 120);
+        const watchSave = (items, version, nroTicket) => call('post','/api/pos/pedido',{empresa:2,mesa:120,mozo:640,turno:1,version,nroTicket,
+            items:items.map(l=>({...l,precioVersion:fallbackCfg.version}))});
+        const watchOrder = await watchSave([{ ...base, lineaId: randomUUID(), notasRapidas: [], nota: '' }]);
+        assert.equal(watchOrder.status,200,JSON.stringify(watchOrder));
+        let watchedTable = await watched();
+        assert.ok(watchedTable.sinEnviarSegundos >= 0 && watchedTable.abiertaSegundos >= 0); assert.equal(watchedTable.usuario,'QA'); assert.deepEqual(watchedTable.comandas,[]);
+        process.env.PRINTER_ENABLED = 'false';
+        const watchSend = await call('post','/api/pos/pedido/:nro/enviar-cocina',{empresa:2,version:watchOrder.version,clave:randomUUID()},{nro:watchOrder.nroTicket});
+        process.env.PRINTER_ENABLED = 'true';
+        assert.equal(watchSend.status,200,JSON.stringify(watchSend));
+        watchedTable = await watched();
+        assert.equal(watchedTable.sinEnviarSegundos,null);
+        assert.deepEqual(watchedTable.comandas.map(c => [c.envioId,c.destino,c.estado]),[[watchSend.envioId,'cocina','sin_comanda']]);
+        passed++; console.log('✓ watch: unsent products tracked from save and cleared by send; a send without job is reported');
+        const rebuilt = await call('post','/api/pos/pedido/:nro/envios/:envio/reimprimir',{empresa:2,clave:randomUUID(),destino:'cocina'},{nro:watchOrder.nroTicket,envio:watchSend.envioId});
+        assert.equal(rebuilt.status,200,JSON.stringify(rebuilt));
+        const rebuiltJob = (await pool.request().input('job',rebuilt.trabajoId).query('SELECT Documento,ReimpresionDe FROM Impresion_trabajos WHERE Id=@job')).recordset[0];
+        assert.match(rebuiltJob.Documento,/^\*\*\* REIMPRESIÓN \*\*\*\n/); assert.match(rebuiltJob.Documento,/COMANDA DE COCINA/); assert.match(rebuiltJob.Documento,/Arroz con mariscos/);
+        assert.equal(rebuiltJob.ReimpresionDe,null);
+        assert.equal((await watched()).comandas[0].estado,'en_cola');
+        await pool.request().input('job',rebuilt.trabajoId).query("UPDATE Impresion_trabajos SET Estado='error' WHERE Id=@job");
+        assert.equal((await watched()).comandas[0].estado,'error');
+        const reprintedAgain = await call('post','/api/pos/pedido/:nro/envios/:envio/reimprimir',{empresa:2,clave:randomUUID(),destino:'cocina'},{nro:watchOrder.nroTicket,envio:watchSend.envioId});
+        assert.equal(reprintedAgain.status,200,JSON.stringify(reprintedAgain));
+        const againDoc = (await pool.request().input('job',reprintedAgain.trabajoId).query('SELECT Documento FROM Impresion_trabajos WHERE Id=@job')).recordset[0].Documento;
+        assert.equal((againDoc.match(/REIMPRESIÓN/g) || []).length,1);
+        await pool.request().input('job',reprintedAgain.trabajoId).query("UPDATE Impresion_trabajos SET Estado='enviado' WHERE Id=@job");
+        assert.deepEqual((await watched()).comandas,[]);
+        passed++; console.log('✓ watch: missing comanda is rebuilt on reprint, single reprint header, resolved once transmitted');
+        const watchCurrent = await call('get','/api/pos/pedido',{}, {}, { empresa: 2, mesa: 120 });
+        const watchMore = await watchSave([...watchCurrent.items.map(i => ({ ...i, codPro: i.Codpro, nombre: i.Descripcion, cantidad: i.Cantidad, precio: i.Precio })),
+            { ...base, lineaId: randomUUID(), notasRapidas: [], nota: 'Segundo envío' }], watchCurrent.version, watchCurrent.nroTicket);
+        assert.equal(watchMore.status,200,JSON.stringify(watchMore));
+        const secondSend = await call('post','/api/pos/pedido/:nro/enviar-cocina',{empresa:2,version:watchMore.version,clave:randomUUID()},{nro:watchOrder.nroTicket});
+        assert.equal(secondSend.status,200,JSON.stringify(secondSend));
+        await pool.request().input('envio',secondSend.envioId).query("UPDATE Impresion_trabajos SET Estado='error',Actualizado=SYSUTCDATETIME() WHERE EnvioId=@envio");
+        const watchFinal = await watchSave([...watchMore.items.map(i => ({ ...i, codPro: i.Codpro, nombre: i.Descripcion, cantidad: i.Cantidad, precio: i.Precio })),
+            { ...base, lineaId: randomUUID(), notasRapidas: [], nota: 'Tercer envío' }], secondSend.version, watchOrder.nroTicket);
+        assert.equal(watchFinal.status,200,JSON.stringify(watchFinal));
+        const thirdSend = await call('post','/api/pos/pedido/:nro/enviar-cocina',{empresa:2,version:watchFinal.version,clave:randomUUID()},{nro:watchOrder.nroTicket});
+        assert.equal(thirdSend.status,200,JSON.stringify(thirdSend));
+        await pool.request().input('envio',thirdSend.envioId).query("UPDATE Impresion_trabajos SET Estado='enviado' WHERE EnvioId=@envio");
+        // El último resultado de la cola es el error: la impresora se considera caída.
+        await pool.request().input('envio',secondSend.envioId).query("UPDATE Impresion_trabajos SET Actualizado=DATEADD(SECOND,2,SYSUTCDATETIME()) WHERE EnvioId=@envio");
+        let watchAll = await watch();
+        assert.deepEqual(watchAll.mesas.find(m => m.mesa === 120).comandas.map(c => [c.envioId,c.estado]),[[secondSend.envioId,'error']], 'un error anterior no queda tapado por un envío posterior');
+        assert.equal(watchAll.impresoras.find(p => p.destino === 'cocina').estado,'caida');
+        const badConfirm = await call('post','/api/pos/pedido/:nro/envios/:envio/confirmar-aviso',{empresa:2,destino:'otro'},{nro:watchOrder.nroTicket,envio:secondSend.envioId});
+        assert.equal(badConfirm.status,400);
+        for (let i = 0; i < 2; i++) {
+            const confirmed = await call('post','/api/pos/pedido/:nro/envios/:envio/confirmar-aviso',{empresa:2,destino:'cocina'},{nro:watchOrder.nroTicket,envio:secondSend.envioId});
+            assert.equal(confirmed.status,200,JSON.stringify(confirmed));
+        }
+        assert.equal((await pool.request().input('envio',secondSend.envioId).query('SELECT COUNT(*) n FROM Impresion_avisos_confirmados WHERE EnvioId=@envio')).recordset[0].n,1);
+        assert.ok(orderEvents.some(e => e.type === 'mesa_updated' && e.numero === 120));
+        assert.deepEqual((await watched()).comandas,[]);
+        await pool.request().input('envio',thirdSend.envioId).query("UPDATE Impresion_trabajos SET Actualizado=DATEADD(SECOND,5,SYSUTCDATETIME()) WHERE EnvioId=@envio");
+        watchAll = await watch();
+        assert.notEqual(watchAll.impresoras.find(p => p.destino === 'cocina').estado,'caida');
+        assert.ok(!watchAll.impresoras.some(p => p.destino === 'barra') || process.env.BAR_PRINTER_ENABLED === 'true');
+        passed++; console.log('✓ watch: older failed send stays visible, printer health, idempotent human confirmation');
+
         console.log(`${passed} SQL integration scenarios passed.`);
     } finally {
         if (suitePrinterEnabled === undefined) delete process.env.PRINTER_ENABLED; else process.env.PRINTER_ENABLED = suitePrinterEnabled;
         if (suitePrinterHost === undefined) delete process.env.PRINTER_HOST; else process.env.PRINTER_HOST = suitePrinterHost;
+        if (suitePrinterProtocol === undefined) delete process.env.PRINTER_PROTOCOL; else process.env.PRINTER_PROTOCOL = suitePrinterProtocol;
+        if (suiteBarProtocol === undefined) delete process.env.BAR_PRINTER_PROTOCOL; else process.env.BAR_PRINTER_PROTOCOL = suiteBarProtocol;
         sql.Request.prototype.query = originalQuery; sql.Request.prototype.input = originalInput;
         // Only objects inside the generated test schema are eligible for cleanup.
-        for (const table of ['Cocina_visibilidad','Cocina_visibilidad_operaciones','Pedido_guardados','Precios_feriado_historial','Precios_feriado_config','Precios','Cierre_turno_operaciones','Cierre_turno_archivos','Cierres_turno','Impresion_trabajo_destinos','Impresion_barra_trabajos','Impresion_trabajos','Pedido_traslados','Cocina_estados','Cocina_pedidos','Cocina_pedidos_legacy','Cocina_envio_detalles','Cocina_envios','Impresion_linea_rutas','Impresion_linea_destinos','Pedido_lineas','Pedido_control','Pedido_residuos_archivo','Web_sessions','Ticket_d','Ticket_c','Mesas','Productos','Lineas','Empleados','Valores','Tablas','Migrations']) {
+        for (const table of ['Pedido_pendientes','Impresion_avisos_confirmados','Cocina_visibilidad','Cocina_visibilidad_operaciones','Pedido_guardados','Precios_feriado_historial','Precios_feriado_config','Precios','Cierre_turno_operaciones','Cierre_turno_archivos','Cierres_turno','Impresion_trabajo_destinos','Impresion_barra_trabajos','Impresion_trabajos','Pedido_traslados','Cocina_estados','Cocina_pedidos','Cocina_pedidos_legacy','Cocina_envio_detalles','Cocina_envios','Impresion_linea_rutas','Impresion_linea_destinos','Pedido_lineas','Pedido_control','Pedido_residuos_archivo','Web_sessions','Ticket_d','Ticket_c','Mesas','Productos','Lineas','Empleados','Valores','Tablas','Migrations']) {
             await pool.request().query(`IF OBJECT_ID('[${schema}].[${table}]') IS NOT NULL DROP TABLE [${schema}].[${table}]`);
         }
         await pool.request().query(`DROP SCHEMA [${schema}]`); await pool.close();

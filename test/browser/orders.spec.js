@@ -68,6 +68,16 @@ async function fixture(page, options = {}) {
             if (state.shiftError) return fulfill({ success:false,message:'No se pudo determinar el turno activo de la empresa. Revise Tablas 201.',errorCode:'SHIFT_CONFIG_INVALID' },503);
             return fulfill({ success:true, ...require('../../lib/active-shift').activeShiftFromConversion(url.searchParams.get('empresa'), state.conversion[Number(url.searchParams.get('empresa'))]) });
         }
+        if (url.pathname === '/api/pos/tables/vigilancia') {
+            // Fase 86: sin opción watch se comporta como un servidor anterior (404) y el mapa no cambia.
+            state.watchLoads = (state.watchLoads || 0) + 1;
+            return state.watch ? fulfill({ success: true, umbrales: { colaSegundos: 120, sinEnviarSegundos: 300, sincronizarSegundos: 120 },
+                impresoras: [], ...state.watch }) : fulfill({ message: 'No encontrado' }, 404);
+        }
+        if (url.pathname.endsWith('/confirmar-aviso')) {
+            (state.confirmations ||= []).push({ path: url.pathname, ...body });
+            return fulfill({ success: true });
+        }
         if (url.pathname === '/api/pos/tables') {
             state.tableLoads++;
             if (state.tableError) return fulfill({ success:false,message:'Fallo SQL de mesas',diagnosticId:'diag-tables-456',retryable:false },500);
@@ -125,6 +135,9 @@ async function fixture(page, options = {}) {
                 if (!allowed) return fulfill({ success:false, message:marketplace ? 'Seleccione PEDIDOS YA o RAPPI para esta mesa' : 'Seleccione un mozo activo de esta empresa' }, 400);
             }
             if (state.invalidCompanyError) return fulfill({ success:false,message:'Empresa inválida',errorCode:'INVALID_COMPANY',diagnosticId:'diag-company',retryable:false },400);
+            // Igual que lib/orders.js: una fecha de negocio distinta a la de hoy se rechaza.
+            if (body.fechaNegocio != null && body.fechaNegocio !== new Date().toLocaleDateString('en-CA', { timeZone: 'America/Lima' }))
+                return fulfill({ success:false,message:'El día del pedido cambió. Revise el borrador antes de sincronizar.',errorCode:'ORDER_BUSINESS_DATE_CHANGED',retryable:false },409);
             if (!body.nroTicket && body.items?.length) {
                 state.savedTurnos.push(Number(body.turno));
                 try { require('../../lib/active-shift').assertActiveShift(require('../../lib/active-shift').activeShiftFromConversion(body.empresa, state.conversion[Number(body.empresa)]), body.turno); }
@@ -203,7 +216,7 @@ async function fixture(page, options = {}) {
             return fulfill({success:true,procesadas:body.lineas.length,omitidas:0});
         }
         if (url.pathname.endsWith('/reconocer')) { const l=state.kds.find(l=>url.pathname.includes(l.LineaId)); l.nota=l.pendiente.nueva.nota; l.pendiente=null; return fulfill({success:true}); }
-        if (url.pathname.endsWith('/reimprimir')) { state.reprints++; state.reprintDestinations.push(body.destino || 'cocina'); return fulfill({success:true,trabajoId:'33333333-3333-4333-8333-333333333333'}); }
+        if (url.pathname.endsWith('/reimprimir')) { state.reprints++; state.reprintDestinations.push(body.destino || 'cocina'); (state.reprintPaths ||= []).push(url.pathname); return fulfill({success:true,trabajoId:'33333333-3333-4333-8333-333333333333'}); }
         if (url.pathname.endsWith('/todo-listo')) { state.kitchenStates.forEach((_,id)=>state.kitchenStates.set(id,3)); return fulfill({success:true}); }
         if (url.pathname.endsWith('/entregado')) { state.kitchenStates.forEach((_,id)=>state.kitchenStates.set(id,4)); return fulfill({success:true}); }
         if (url.pathname === '/api/admin/cierres/preview') return fulfill({ success:true,totalTickets:1,elegible:true,registrosSinTurno:0,
@@ -219,6 +232,7 @@ async function fixture(page, options = {}) {
         if (url.pathname.endsWith('/envios')) return fulfill({ envios: [] });
         return fulfill([]);
     });
+    if (options.watch) state.watch = options.watch;
     await page.goto('/dashboard.html');
     if (options.noSelect) return state;
     await page.selectOption('#pos-empresa-select', '02');
@@ -546,6 +560,88 @@ test('una mesa pendiente por más de cinco minutos se destaca en el indicador', 
     await page.evaluate(() => offlineOrders.remove(2, 1));
     await expect(indicator).toHaveAttribute('data-pending', 'no');
     await expect(indicator.locator('.pos-connectivity-age')).toHaveText('');
+});
+
+test('un borrador de un día anterior no activa la alarma y se descarta desde la bandeja', async ({ page }) => {
+    const state = await fixture(page, { openTable: false });
+    await page.evaluate(async () => {
+        const cart = [{ lineaId: 'l-old', codPro: '02001', nombre: 'Arroz con mariscos', cantidad: 2, precio: 20, precioBase: 20, afecto: 1, notasRapidas: [], nota: '' }];
+        await offlineOrders.put({ empresa: 2, mesa: 9, dirty: true, status: 'blocked', at: Date.now() - 25 * 86400000,
+            snapshot: { cart, mozo: '1', nroTicket: null, version: 0, fechaNegocio: '2026-10-31' } });
+        await posConnectivity.refreshPending();
+    });
+    const indicator = page.locator('#view-pos-tables [data-connectivity-indicator]');
+    await expect(indicator).toHaveAttribute('data-pending', 'expired');
+    await expect(indicator.locator('.pos-connectivity-age')).toHaveText('1 borrador de un día anterior por revisar');
+    await expect(page.locator('#view-pos-tables .pos-connectivity-pending')).toHaveText('Mesas pendientes: 0');
+    await page.evaluate(() => orderSyncQueued());
+    expect(state.saves).toBe(0);
+    await page.locator('#view-pos-tables .pos-connectivity-pending').click();
+    const tray = page.locator('#pending-tray-dialog');
+    const item = tray.locator('.pending-tray-item');
+    await expect(item).toHaveAttribute('data-status', 'expired');
+    await expect(item).toContainText('Del 31/10 · ya no puede registrarse');
+    await expect(item.getByRole('button', { name: 'Abrir mesa' })).toHaveCount(0);
+    await expect(tray.getByRole('button', { name: 'Reintentar ahora' })).toBeDisabled();
+    await tray.getByRole('button', { name: 'Comanda de respaldo' }).click();
+    await expect(page.locator('#pending-backup-text')).toContainText('2 x Arroz con mariscos');
+    await expect(page.locator('#pending-backup-text')).toContainText('no se');
+    await tray.getByRole('button', { name: 'Volver a la lista' }).click();
+    page.once('dialog', dialog => { expect(dialog.message()).toContain('2 x Arroz con mariscos'); dialog.accept(); });
+    await tray.getByRole('button', { name: 'Descartar' }).click();
+    await expect(page.locator('#pending-tray-summary')).toContainText('No hay mesas pendientes');
+    expect(await page.evaluate(() => offlineOrders.get(2, 9))).toBeUndefined();
+    await expect(indicator).toHaveAttribute('data-pending', 'no');
+});
+
+test('el rechazo por cambio de día deja el borrador como vencido y no como conflicto', async ({ page }) => {
+    const state = await fixture(page, { openTable: false });
+    const status = await page.evaluate(async () => {
+        const cart = [{ lineaId: 'l-day', codPro: '02001', nombre: 'Arroz con mariscos', cantidad: 1, precio: 20, precioBase: 20, afecto: 1, notasRapidas: [], nota: '' }];
+        // Fecha futura: el dispositivo aún no lo considera vencido, pero el servidor lo rechaza.
+        await offlineOrders.put({ empresa: 2, mesa: 1, dirty: true,
+            snapshot: { cart, mozo: '1', nroTicket: null, version: 0, turno: 1, fechaNegocio: '2999-01-01' } });
+        await orderSyncQueued();
+        return (await offlineOrders.get(2, 1)).status;
+    });
+    expect(state.saves).toBe(0);
+    expect(status).toBe('expired');
+    const indicator = page.locator('#view-pos-tables [data-connectivity-indicator]');
+    await expect(indicator).toHaveAttribute('data-pending', 'expired');
+});
+
+test('abrir una mesa con borrador vencido ofrece descartarlo y carga el pedido actual', async ({ page }) => {
+    const state = await fixture(page, { openTable: false });
+    await page.evaluate(async () => {
+        const cart = [{ lineaId: 'l-old', codPro: '02001', nombre: 'Arroz con mariscos', cantidad: 2, precio: 20, precioBase: 20, afecto: 1, notasRapidas: [], nota: '' }];
+        await offlineOrders.put({ empresa: 2, mesa: 1, dirty: true, status: 'blocked',
+            snapshot: { cart, mozo: '1', nroTicket: null, version: 0, fechaNegocio: '2026-10-31' } });
+    });
+    let message = '';
+    page.once('dialog', dialog => { message = dialog.message(); dialog.accept(); });
+    await page.locator('[data-table-number="1"]').click();
+    await expect(page.locator('#view-pos-order')).toBeVisible();
+    expect(message).toContain('borrador del 31/10');
+    expect(message).toContain('2 x Arroz con mariscos');
+    await expect(page.locator('#order-review-conflict')).toBeHidden();
+    expect(state.saves).toBe(0);
+    const draft = await page.evaluate(() => offlineOrders.get(2, 1));
+    expect(Boolean(draft?.dirty || draft?.send || draft?.pending)).toBe(false);
+});
+
+test('un conflicto del mismo día sigue en la bandeja como conflicto', async ({ page }) => {
+    await fixture(page, { openTable: false });
+    await page.evaluate(async () => {
+        await offlineOrders.put({ empresa: 2, mesa: 1, dirty: true, status: 'blocked',
+            snapshot: { cart: [], mozo: '1', nroTicket: null, version: 0, fechaNegocio: offlineOrders.limaDate() } });
+        await posConnectivity.refreshPending();
+    });
+    await expect(page.locator('#view-pos-tables .pos-connectivity-pending')).toHaveText('Mesas pendientes: 1');
+    await page.locator('#view-pos-tables .pos-connectivity-pending').click();
+    const item = page.locator('#pending-tray-dialog .pending-tray-item');
+    await expect(item).toContainText('Conflicto: abra la mesa para revisarlo');
+    await expect(item.getByRole('button', { name: 'Abrir mesa' })).toBeVisible();
+    await expect(item.getByRole('button', { name: 'Descartar' })).toHaveCount(0);
 });
 
 test('la cola espera de forma creciente cuando el servidor no responde', async ({ page }) => {
@@ -3945,4 +4041,119 @@ test.describe('Fase 66', () => {
             await expect(page.locator('#pos-total')).toHaveText('S/ 442.00');
         } finally { await session.send('Emulation.setCPUThrottlingRate', { rate: 1 }); }
     });
+});
+
+// Fase 86: vigilancia de comandas en el Mapa de Mesas.
+const ENVIO_ERROR = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const watchTables = [1, 2, 3, 4].map(Numero => ({ Numero, Empresa: 2, Ambiente: 1, Estado: 2 }));
+const watchPayload = () => ({ mesas: [
+    { mesa: 1, nroTicket: 'T001-000001', usuario: 'Otro', mozoNombre: 'Ana', abiertaSegundos: 23 * 60, sinEnviarSegundos: null, comandas: [] },
+    { mesa: 2, nroTicket: 'T001-000002', usuario: 'Mozo', mozoNombre: 'Luis', abiertaSegundos: 600, sinEnviarSegundos: null,
+        comandas: [{ envioId: ENVIO_ERROR, numero: 2, destino: 'cocina', estado: 'error', error: 'Not connected', segundos: 40 }] },
+    { mesa: 3, nroTicket: 'T001-000003', usuario: 'Otro', mozoNombre: 'Ana', abiertaSegundos: 900, sinEnviarSegundos: 400, comandas: [] },
+    { mesa: 4, nroTicket: 'T001-000004', usuario: 'Otro', abiertaSegundos: 60, sinEnviarSegundos: null,
+        comandas: [{ envioId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', numero: 1, destino: 'barra', estado: 'en_cola', segundos: 20 }] }
+] });
+
+test('@android @webkit Fase 86 el mapa muestra tiempo de mesa y avisa solo lo que requiere acción', async ({ page }) => {
+    await fixture(page, { openTable: false, tables: watchTables, watch: watchPayload() });
+    const card = n => page.locator(`[data-table-number="${n}"]`);
+    await expect(card(1).locator('.pos-table-elapsed')).toContainText('23 min');
+    await expect(card(1).locator('.pos-table-alert')).toHaveCount(0);
+    await expect(card(2).locator('.pos-table-alert')).toHaveText(/Comanda no impresa\s*Cocina/);
+    await expect(card(2)).toHaveAttribute('data-watch-level', 'rojo');
+    await expect(card(2)).toHaveAttribute('aria-label', /Aviso: Comanda no impresa · Cocina/);
+    await expect(card(3).locator('.pos-table-alert')).toHaveText(/Sin enviar\s*6 min/);
+    await expect(card(3)).toHaveAttribute('data-watch-level', 'ambar');
+    await expect(card(4).locator('.pos-table-alert')).toHaveCount(0, { timeout: 1000 });
+    await expect(card(1).locator('.pos-table-info')).toHaveText('Ocupada');
+    const pill = page.locator('#pos-watch-pill');
+    await expect(pill).toBeVisible(); await expect(pill).toContainText('2 avisos'); await expect(pill).toHaveAttribute('data-level', 'rojo');
+    const toast = page.locator('#pos-sync-toast');
+    await expect(toast).toContainText('Mesa 2: Comanda no impresa · Cocina');
+    await expect(toast).toHaveAttribute('data-tone', 'alert');
+    for (const n of [2, 3]) {
+        const [chip, box] = [await card(n).locator('.pos-table-alert').boundingBox(), await card(n).boundingBox()];
+        expect(chip.x).toBeGreaterThanOrEqual(box.x - 1); expect(chip.x + chip.width).toBeLessThanOrEqual(box.x + box.width + 1);
+    }
+});
+
+test('Fase 86 solo la tablet del mozo de la mesa recibe vibración y tono', async ({ page }) => {
+    const payload = watchPayload(); payload.mesas[1].usuario = 'Otro';
+    await fixture(page, { openTable: false, tables: watchTables, watch: payload });
+    await expect(page.locator('[data-table-number="2"] .pos-table-alert')).toBeVisible();
+    await expect(page.locator('#pos-watch-pill')).toContainText('2 avisos');
+    await expect(page.locator('#pos-sync-toast')).toBeHidden();
+});
+
+test('Fase 86 bandeja de avisos reimprime la comanda y registra la confirmación humana', async ({ page }) => {
+    const state = await fixture(page, { openTable: false, tables: watchTables, watch: watchPayload() });
+    page.on('dialog', dialog => dialog.accept());
+    await page.locator('#pos-watch-pill').click();
+    const dialog = page.locator('#watch-alerts-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator('.watch-alert-item')).toHaveCount(2);
+    await expect(dialog.locator('.watch-alert-item').first()).toContainText('Mesa 2 · Luis');
+    await expect(dialog.locator('.watch-alert-item').first()).toContainText('Cocina podría no haber recibido la comanda.');
+    await expect(dialog.locator('.watch-alert-item').nth(1)).not.toContainText('hace');
+    await expect(page.locator('#pos-sync-toast')).toBeHidden();
+    await dialog.getByRole('button', { name: 'Reimprimir Cocina (envío 2)' }).click();
+    await expect.poll(() => state.reprints).toBe(1);
+    expect(state.reprintDestinations).toEqual(['cocina']);
+    expect(state.reprintPaths[0]).toBe(`/api/pos/pedido/T001-000002/envios/${ENVIO_ERROR}/reimprimir`);
+    await dialog.getByRole('button', { name: 'Cocina ya lo tiene' }).click();
+    await expect.poll(() => state.confirmations?.length).toBe(1);
+    expect(state.confirmations[0]).toMatchObject({ path: `/api/pos/pedido/T001-000002/envios/${ENVIO_ERROR}/confirmar-aviso`, destino: 'cocina', empresa: 2 });
+    state.watch = { mesas: watchPayload().mesas.map(m => m.mesa === 2 ? { ...m, comandas: [] } : m) };
+    await page.evaluate(() => tableWatchUI.refresh());
+    await expect(dialog.locator('.watch-alert-item')).toHaveCount(1);
+    await expect(page.locator('[data-table-number="2"] .pos-table-alert')).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Abrir mesa' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('#pos-current-table')).toHaveText('3');
+});
+
+test('Fase 86 impresora caída se anuncia una vez en un banner', async ({ page }) => {
+    const payload = watchPayload(); payload.impresoras = [{ destino: 'cocina', estado: 'caida', segundos: 300 }];
+    await fixture(page, { openTable: false, tables: watchTables, watch: payload });
+    const banner = page.locator('#pos-printer-banner');
+    await expect(banner).toBeVisible();
+    await expect(banner).toHaveAttribute('data-level', 'rojo');
+    await expect(banner).toContainText('Impresora de Cocina no responde (hace 5 min)');
+    await banner.getByRole('button', { name: 'Ver mesas afectadas' }).click();
+    await expect(page.locator('#watch-alerts-dialog')).toBeVisible();
+});
+
+test('Fase 86 sin vigilancia en el servidor el mapa queda exactamente como antes', async ({ page }) => {
+    const state = await fixture(page, { openTable: false, tables: watchTables });
+    await expect.poll(() => state.watchLoads || 0).toBeGreaterThan(0);
+    await expect(page.locator('.pos-table-card')).toHaveCount(4);
+    await expect(page.locator('.pos-table-watch')).toHaveCount(0);
+    await expect(page.locator('#pos-watch-pill')).toBeHidden();
+    await expect(page.locator('#pos-printer-banner')).toBeHidden();
+    await expect(page.locator('[data-table-number="1"] .pos-table-info')).toHaveText('Ocupada');
+});
+
+test('Fase 86 borrador local bloqueado se marca como no llegado al servidor', async ({ page }) => {
+    await fixture(page, { openTable: false, tables: watchTables });
+    await page.evaluate(() => offlineOrders.put({ empresa: 2, mesa: 1, dirty: true, status: 'blocked', error: 'Conflicto' }));
+    await expect(page.locator('[data-table-number="1"] .pos-table-alert')).toHaveText(/No llegó al servidor/);
+    await page.locator('#pos-watch-pill').click();
+    await expect(page.locator('#watch-alerts-dialog').getByRole('button', { name: 'Mesas pendientes' })).toBeVisible();
+});
+
+test('Fase 86 el pedido muestra el tiempo de la mesa y el acceso directo al aviso', async ({ page }) => {
+    await fixture(page, { openTable: false, tables: watchTables, watch: watchPayload() });
+    await expect(page.locator('[data-table-number="2"] .pos-table-alert')).toBeVisible();
+    await page.locator('[data-table-number="1"]').click();
+    await expect(page.locator('#pos-order-timer')).toHaveText('23 min');
+    await expect(page.locator('#order-watch-alert')).toBeHidden();
+    await page.locator('#pos-order-back').click();
+    await page.locator('[data-table-number="2"]').click();
+    await expect(page.locator('#pos-order-timer')).toHaveText('10 min');
+    const shortcut = page.locator('#order-watch-alert');
+    await expect(shortcut).toBeVisible();
+    await expect(shortcut).toContainText('Comanda no impresa · Cocina: resolver');
+    await shortcut.click();
+    await expect(page.locator('#watch-alerts-dialog')).toBeVisible();
 });

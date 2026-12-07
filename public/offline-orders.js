@@ -22,6 +22,12 @@ const offlineOrders = (() => {
         }));
     }
     const unsynced = draft => Boolean(draft?.dirty || draft?.send || draft?.pending);
+    // Fase 83: fecha de negocio de Lima (la misma que valida el servidor).
+    const limaDate = (value = Date.now()) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Lima', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(value));
+    // Fecha que la cola enviaría al servidor para este borrador.
+    const businessDate = draft => draft?.pending?.fechaNegocio || draft?.snapshot?.fechaNegocio || null;
+    // Un borrador de un día anterior nunca se registrará: el servidor responde ORDER_BUSINESS_DATE_CHANGED.
+    const expired = draft => unsynced(draft) && (draft?.status === 'expired' || Boolean(businessDate(draft) && businessDate(draft) < limaDate()));
     const key = (empresa, mesa) => `${user}:${Number(empresa)}:${Number(mesa)}`;
     const prepKey = empresa => `${user}:${Number(empresa)}`;
     async function get(empresa, mesa) { return user ? store('drafts', 'readonly', s => s.get(key(empresa, mesa))) : null; }
@@ -73,5 +79,5 @@ const offlineOrders = (() => {
     function userName() { return user; }
     function syncing() { return syncPromise; }
     function setSyncing(value) { syncPromise = value; }
-    return { setUser, userName, get, put, remove, list, cacheServer, dropIfClean, unsynced, prepared, prepare, mozos, syncing, setSyncing };
+    return { setUser, userName, get, put, remove, list, cacheServer, dropIfClean, unsynced, expired, businessDate, limaDate, prepared, prepare, mozos, syncing, setSyncing };
 })();
